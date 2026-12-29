@@ -5,9 +5,10 @@ import 'package:pulseforge/data/seed_data.dart';
 import 'package:pulseforge/main.dart';
 import 'package:pulseforge/models/fitness_models.dart';
 import 'package:pulseforge/services/fitness_store.dart';
+import 'package:pulseforge/services/step_sensor_service.dart';
 
 void main() {
-  test('Epley 1RM and cardio MET estimates work accurately', () {
+  test('Epley 1RM, step metrics, and cardio MET estimates work accurately', () {
     expect(estimate1RM(100, 1), 100);
     expect(estimate1RM(100, 10), closeTo(133.33, 0.1));
     final kcal = SeedData.estimateCardioCalories(
@@ -16,9 +17,13 @@ void main() {
       weightKg: 70,
     );
     expect(kcal, greaterThan(250));
+
+    expect(StepMetricsMath.distanceKm(10000, 175), closeTo(7.26, 0.1));
+    expect(StepMetricsMath.caloriesBurned(10000, 70), greaterThan(350));
+    expect(StepMetricsMath.activeMinutes(6500), 65);
   });
 
-  testWidgets('PulseForge renders dashboard, tabs, and logs water',
+  testWidgets('PulseForge renders dashboard, tabs, sensor screen, and logs water',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     final store = FitnessStore();
@@ -37,6 +42,25 @@ void main() {
       store.wellnessFor(formatDateKey(DateTime.now())).waterMl,
       before + 250,
     );
+
+    // Open Live Step Sensor screen & verify simulated step burst increments count
+    final stepsBefore = store.wellnessFor(formatDateKey(DateTime.now())).steps;
+    await tester.tap(find.text('Sensor'));
+    await tester.pumpAndSettle();
+    expect(find.text('Live Step Sensor'), findsOneWidget);
+    expect(find.text('Live Motion Waveform'), findsOneWidget);
+    await tester.drag(find.text('Live Motion Waveform'), const Offset(0, -300));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Test +10 steps'));
+    await tester.pumpAndSettle();
+    expect(
+      store.wellnessFor(formatDateKey(DateTime.now())).steps,
+      stepsBefore + 10,
+    );
+
+    // Back to dashboard
+    await tester.pageBack();
+    await tester.pumpAndSettle();
 
     // Scroll down to Daily Habits inside Today ListView
     await tester.drag(find.text('Nutrition Today'), const Offset(0, -500));
@@ -64,5 +88,6 @@ void main() {
     await tester.tap(find.text('Profile'));
     await tester.pumpAndSettle();
     expect(find.text('Profile & Sync'), findsOneWidget);
+    expect(find.text('Database & Sensor Engine'), findsOneWidget);
   });
 }

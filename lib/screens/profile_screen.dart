@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../services/fitness_store.dart';
 import '../theme/app_theme.dart';
+import 'steps_screen.dart';
 
 class ProfileScreen extends StatelessWidget {
   final FitnessStore store;
@@ -133,6 +134,57 @@ class ProfileScreen extends StatelessWidget {
                     ),
                   ],
                 ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        // Database & Sensor Engine Status
+        const Text(
+          'Database & Sensor Engine',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+        ),
+        const SizedBox(height: 8),
+        Material(
+          color: AppColors.cardFor(context),
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+            side: BorderSide(color: AppColors.borderFor(context)),
+          ),
+          child: Column(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.storage_rounded,
+                    color: AppColors.emerald),
+                title: Text(store.dbEngineName,
+                    style: const TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: Text(
+                  'Steps rows: ${store.tableCounts['daily_steps_log'] ?? store.stepHistory.length} · Events: ${store.tableCounts['activity_events'] ?? store.activityEvents.length} · Workouts: ${store.workouts.length}',
+                  style: TextStyle(
+                      fontSize: 11.5, color: AppColors.mutedText(context)),
+                ),
+              ),
+              Divider(height: 1, color: AppColors.borderFor(context)),
+              ListTile(
+                leading: const Icon(Icons.sensors_rounded,
+                    color: AppColors.cyan),
+                title: const Text('Live Step Counter Sensor',
+                    style: TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: Text(
+                  store.stepSensor.statusMessage,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 11.5, color: AppColors.mutedText(context)),
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => StepsScreen(store: store),
+                  ),
+                ),
+              ),
             ],
           ),
         ),

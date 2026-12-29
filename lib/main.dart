@@ -23,7 +23,7 @@ class PulseForgeApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: store,
+      listenable: Listenable.merge([store, store.stepSensor]),
       builder: (context, _) {
         return MaterialApp(
           title: 'PulseForge Fitness',

@@ -4,9 +4,11 @@ import 'package:intl/intl.dart';
 import '../data/seed_data.dart';
 import '../models/fitness_models.dart';
 import '../services/fitness_store.dart';
+import '../services/step_sensor_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/fitness_charts.dart';
 import 'active_workout_screen.dart';
+import 'steps_screen.dart';
 
 class TodayScreen extends StatelessWidget {
   final FitnessStore store;
@@ -334,77 +336,102 @@ class TodayScreen extends StatelessWidget {
             ),
             const SizedBox(width: 12),
             Expanded(
-              child: Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: AppColors.cardFor(context),
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: AppColors.borderFor(context)),
+              child: InkWell(
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => StepsScreen(store: store),
+                  ),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Icon(Icons.directions_walk_rounded,
-                            color: AppColors.emerald, size: 18),
-                        const SizedBox(width: 6),
-                        const Text('Steps',
-                            style: TextStyle(fontWeight: FontWeight.w700)),
-                        const Spacer(),
-                        Text(
-                          '${(stepsPct * 100).round()}%',
-                          style: const TextStyle(
+                borderRadius: BorderRadius.circular(18),
+                child: Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: AppColors.cardFor(context),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: store.stepSensor.isLiveActive
+                          ? AppColors.emerald.withValues(alpha: 0.65)
+                          : AppColors.borderFor(context),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            store.stepSensor.isLiveActive
+                                ? Icons.sensors_rounded
+                                : Icons.directions_walk_rounded,
                             color: AppColors.emerald,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
+                            size: 18,
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      NumberFormat('#,###').format(wellness.steps),
-                      style: const TextStyle(
-                          fontSize: 20, fontWeight: FontWeight.w800),
-                    ),
-                    Text(
-                      'Goal ${NumberFormat('#,###').format(store.profile.stepsGoal)}',
-                      style: TextStyle(
-                          fontSize: 11.5, color: AppColors.mutedText(context)),
-                    ),
-                    const SizedBox(height: 8),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(99),
-                      child: LinearProgressIndicator(
-                        value: stepsPct,
-                        minHeight: 7,
-                        backgroundColor: AppColors.borderFor(context),
-                        valueColor:
-                            const AlwaysStoppedAnimation(AppColors.emerald),
+                          const SizedBox(width: 6),
+                          const Text('Steps',
+                              style: TextStyle(fontWeight: FontWeight.w700)),
+                          const Spacer(),
+                          Text(
+                            store.stepSensor.isLiveActive
+                                ? 'LIVE'
+                                : '${(stepsPct * 100).round()}%',
+                            style: const TextStyle(
+                              color: AppColors.emerald,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _CompactChipBtn(
-                            label: '+1,000',
-                            onTap: () => store.updateSteps(
-                                todayKey, wellness.steps + 1000),
-                          ),
+                      const SizedBox(height: 8),
+                      Text(
+                        NumberFormat('#,###').format(wellness.steps),
+                        style: const TextStyle(
+                            fontSize: 20, fontWeight: FontWeight.w800),
+                      ),
+                      Text(
+                        '${StepMetricsMath.distanceKm(wellness.steps, store.profile.heightCm).toStringAsFixed(1)} km · ${StepMetricsMath.caloriesBurned(wellness.steps, store.latestBodyMetric?.weightKg ?? 72.0)} kcal',
+                        style: TextStyle(
+                            fontSize: 11.5,
+                            color: AppColors.mutedText(context)),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 8),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(99),
+                        child: LinearProgressIndicator(
+                          value: stepsPct,
+                          minHeight: 7,
+                          backgroundColor: AppColors.borderFor(context),
+                          valueColor:
+                              const AlwaysStoppedAnimation(AppColors.emerald),
                         ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: _CompactChipBtn(
-                            label: 'Edit',
-                            onTap: () => _showStepsDialog(
-                                context, todayKey, wellness.steps),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _CompactChipBtn(
+                              label: 'Sensor',
+                              onTap: () => Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => StepsScreen(store: store),
+                                ),
+                              ),
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
-                  ],
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: _CompactChipBtn(
+                              label: 'Edit',
+                              onTap: () => _showStepsDialog(
+                                  context, todayKey, wellness.steps),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),

@@ -9,6 +9,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/seed_data.dart';
 import '../models/fitness_models.dart';
 import 'firebase_bootstrap.dart';
+import 'local_database.dart';
+import 'step_sensor_service.dart';
 
 enum SyncState { localOnly, syncing, synced, error }
 
@@ -39,6 +41,15 @@ class FitnessStore extends ChangeNotifier {
   Map<String, DailyWellness> _wellnessByDate = {};
   List<BodyMetricEntry> _bodyMetrics = [];
   Map<String, PersonalRecord> _personalRecords = {};
+
+  // Local DB (SQLite on mobile, Browser Local DB on web) + Live step sensor
+  LocalDatabase? _localDb;
+  final StepSensorService stepSensor = StepSensorService();
+  String _dbEngineName = 'Local Storage';
+  List<DailyStepsRecord> _stepHistory = [];
+  List<ActivityEventRecord> _activityEvents = [];
+  Map<String, int> _tableCounts = {};
+  DateTime _lastSensorPersist = DateTime.fromMillisecondsSinceEpoch(0);
 
   // Cloud / auth state
   SyncState _syncState = SyncState.localOnly;
@@ -73,6 +84,12 @@ class FitnessStore extends ChangeNotifier {
   Map<String, PersonalRecord> get personalRecords =>
       Map.unmodifiable(_personalRecords);
 
+  String get dbEngineName => _dbEngineName;
+  List<DailyStepsRecord> get stepHistory => List.unmodifiable(_stepHistory);
+  List<ActivityEventRecord> get activityEvents =>
+      List.unmodifiable(_activityEvents);
+  Map<String, int> get tableCounts => Map.unmodifiable(_tableCounts);
+
   SyncState get syncState => _syncState;
   String? get syncMessage => _syncMessage;
   bool get isFirebaseReady => FirebaseBootstrap.isReady;
@@ -88,8 +105,24 @@ class FitnessStore extends ChangeNotifier {
 
   // Initialization
   Future<void> load() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_storageKey);
+    // Open SQLite on Android/iOS or Browser DB on Web (fallback safely in tests).
+    try {
+      final db = openPlatformDatabase();
+      await db.open();
+      _localDb = db;
+      _dbEngineName = db.engineName;
+    } catch (e) {
+      debugPrint('Native SQLite unavailable in this runtime, using SharedPreferences: $e');
+      _localDb = null;
+      _dbEngineName = 'SharedPreferences';
+    }
+
+    String? raw = await _localDb?.readSnapshot(_storageKey);
+    if (raw == null || raw.isEmpty) {
+      final prefs = await SharedPreferences.getInstance();
+      raw = prefs.getString(_storageKey);
+    }
+
     if (raw != null && raw.isNotEmpty) {
       try {
         _hydrateFromJson(jsonDecode(raw) as Map<String, dynamic>);
@@ -101,6 +134,15 @@ class FitnessStore extends ChangeNotifier {
       _seedStarterData();
       await _persistLocal();
     }
+
+    await _syncStepTablesFromWellness();
+
+    // Wire real-time step sensor callback into persistent database + habits.
+    stepSensor.onStepsDetected = (deltaSteps, source) {
+      final todayKey = formatDateKey(DateTime.now());
+      final current = wellnessFor(todayKey);
+      updateSteps(todayKey, current.steps + deltaSteps, source: source);
+    };
 
     if (FirebaseBootstrap.isReady) {
       _authSub = FirebaseAuth.instance.authStateChanges().listen((user) async {
@@ -127,6 +169,7 @@ class FitnessStore extends ChangeNotifier {
 
   @override
   void dispose() {
+    stepSensor.dispose();
     _authSub?.cancel();
     _workoutTicker?.cancel();
     _restTimer?.cancel();
@@ -199,8 +242,67 @@ class FitnessStore extends ChangeNotifier {
   }
 
   Future<void> _persistLocal() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_storageKey, jsonEncode(exportJsonMap()));
+    final encoded = jsonEncode(exportJsonMap());
+    if (_localDb != null) {
+      await _localDb!.writeSnapshot(_storageKey, encoded);
+      _tableCounts = await _localDb!.tableRowCounts();
+    } else {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_storageKey, encoded);
+    }
+  }
+
+  Future<void> _syncStepTablesFromWellness() async {
+    final db = _localDb;
+    if (db == null) return;
+    final weightKg = latestBodyMetric?.weightKg ?? 72.0;
+    for (final entry in _wellnessByDate.entries) {
+      if (entry.value.steps > 0) {
+        await db.upsertDailySteps(DailyStepsRecord(
+          dateKey: entry.key,
+          steps: entry.value.steps,
+          distanceKm: double.parse(
+            StepMetricsMath.distanceKm(entry.value.steps, _profile.heightCm)
+                .toStringAsFixed(2),
+          ),
+          caloriesBurned:
+              StepMetricsMath.caloriesBurned(entry.value.steps, weightKg),
+          activeMinutes: StepMetricsMath.activeMinutes(entry.value.steps),
+          source: 'synced',
+          updatedAt: DateTime.now().toIso8601String(),
+        ));
+      }
+    }
+    _stepHistory = await db.fetchStepHistory(limit: 30);
+    _activityEvents = await db.fetchRecentEvents(limit: 25);
+    _tableCounts = await db.tableRowCounts();
+  }
+
+  Future<void> _recordActivityEvent(
+      String dateKey, String type, String summary, double valueNum) async {
+    final db = _localDb;
+    if (db == null) return;
+    final event = ActivityEventRecord(
+      id: 'evt_${DateTime.now().microsecondsSinceEpoch}',
+      dateKey: dateKey,
+      eventType: type,
+      summary: summary,
+      valueNum: valueNum,
+      createdAt: DateTime.now().toIso8601String(),
+    );
+    await db.insertActivityEvent(event);
+    _activityEvents = await db.fetchRecentEvents(limit: 25);
+    _tableCounts = await db.tableRowCounts();
+  }
+
+  List<({String label, double value})> weeklyStepBars() {
+    final today = DateTime.now();
+    const dayLetters = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+    return List.generate(7, (idx) {
+      final d = today.subtract(Duration(days: 6 - idx));
+      final w = wellnessFor(formatDateKey(d));
+      return (label: dayLetters[d.weekday - 1], value: w.steps.toDouble());
+    });
   }
 
   Future<void> _commit() async {
@@ -501,17 +603,66 @@ class FitnessStore extends ChangeNotifier {
     await _pushDoc('daily_wellness', dateKey, updated.toMap());
   }
 
-  Future<void> updateSteps(String dateKey, int steps) async {
+  Future<void> updateSteps(
+    String dateKey,
+    int steps, {
+    String source = 'manual',
+  }) async {
     final current = wellnessFor(dateKey);
     final clamped = steps.clamp(0, 250000);
+    final crossedGoal =
+        current.steps < _profile.stepsGoal && clamped >= _profile.stepsGoal;
     final habits = Map<String, bool>.from(current.habitsCompleted);
     if (clamped >= _profile.stepsGoal) {
       habits['steps'] = true;
     }
     final updated = current.copyWith(steps: clamped, habitsCompleted: habits);
     _wellnessByDate[dateKey] = updated;
-    await _commit();
-    await _pushDoc('daily_wellness', dateKey, updated.toMap());
+
+    final weightKg = latestBodyMetric?.weightKg ?? 72.0;
+    final record = DailyStepsRecord(
+      dateKey: dateKey,
+      steps: clamped,
+      distanceKm: double.parse(
+        StepMetricsMath.distanceKm(clamped, _profile.heightCm).toStringAsFixed(2),
+      ),
+      caloriesBurned: StepMetricsMath.caloriesBurned(clamped, weightKg),
+      activeMinutes: StepMetricsMath.activeMinutes(clamped),
+      source: source,
+      updatedAt: DateTime.now().toIso8601String(),
+    );
+
+    final isLiveSensorTick = source == 'pedometer' || source == 'accelerometer';
+    final now = DateTime.now();
+    final shouldPersist = !isLiveSensorTick ||
+        crossedGoal ||
+        now.difference(_lastSensorPersist).inSeconds >= 2;
+
+    notifyListeners();
+    if (shouldPersist) {
+      _lastSensorPersist = now;
+      if (_localDb != null) {
+        await _localDb!.upsertDailySteps(record);
+        _stepHistory = await _localDb!.fetchStepHistory(limit: 30);
+      }
+      if (crossedGoal) {
+        await _recordActivityEvent(
+          dateKey,
+          'steps_goal',
+          'Hit daily step goal ($clamped steps)',
+          clamped.toDouble(),
+        );
+      } else if (!isLiveSensorTick) {
+        await _recordActivityEvent(
+          dateKey,
+          'steps_$source',
+          'Logged $clamped steps ($source)',
+          clamped.toDouble(),
+        );
+      }
+      await _persistLocal();
+      await _pushDoc('daily_wellness', dateKey, updated.toMap());
+    }
   }
 
   Future<void> logSleep(String dateKey, double hours, int quality) async {
