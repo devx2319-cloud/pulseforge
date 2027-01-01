@@ -8,6 +8,7 @@ import '../services/step_sensor_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/fitness_charts.dart';
 import 'active_workout_screen.dart';
+import 'activity_history_screen.dart';
 import 'steps_screen.dart';
 
 class TodayScreen extends StatelessWidget {
@@ -38,6 +39,8 @@ class TodayScreen extends StatelessWidget {
     final stepsPct = (wellness.steps / store.profile.stepsGoal).clamp(0.0, 1.0);
     final habitsDone = wellness.completedHabitsCount;
     final totalHabits = SeedData.defaultHabits.length;
+    final rem = store.timeUntilMidnight;
+    final resetLabel = '${rem.inHours}h ${rem.inMinutes % 60}m';
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
@@ -50,13 +53,15 @@ class TodayScreen extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    DateFormat('EEEE, d MMM').format(now).toUpperCase(),
+                    '${DateFormat('EEEE, d MMM').format(now).toUpperCase()} · RESETS IN ${resetLabel.toUpperCase()}',
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 11,
                       fontWeight: FontWeight.w700,
-                      letterSpacing: 0.9,
+                      letterSpacing: 0.7,
                       color: AppColors.mutedText(context),
                     ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                   const SizedBox(height: 2),
                   Text(
@@ -69,6 +74,18 @@ class TodayScreen extends StatelessWidget {
                   ),
                 ],
               ),
+            ),
+            IconButton(
+              tooltip: 'Day / Week / Month History',
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => ActivityHistoryScreen(
+                    store: store,
+                    initialRange: HistoryRange.week,
+                  ),
+                ),
+              ),
+              icon: const Icon(Icons.calendar_month_rounded),
             ),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -95,6 +112,34 @@ class TodayScreen extends StatelessWidget {
             ),
           ],
         ),
+        if (store.rolloverNotice != null) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: AppColors.cyan.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.cyan.withValues(alpha: 0.4)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.wb_twilight_rounded,
+                    color: AppColors.cyan, size: 20),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    store.rolloverNotice!,
+                    style: const TextStyle(fontSize: 12, height: 1.3),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close, size: 18),
+                  onPressed: store.dismissRolloverNotice,
+                ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 16),
 
         // Quick Action Hero Card

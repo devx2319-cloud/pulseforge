@@ -4,6 +4,7 @@ import '../models/fitness_models.dart';
 import '../services/fitness_store.dart';
 import '../theme/app_theme.dart';
 import '../widgets/fitness_charts.dart';
+import 'activity_history_screen.dart';
 
 class MetricsScreen extends StatefulWidget {
   final FitnessStore store;
@@ -61,6 +62,18 @@ class _MetricsScreenState extends State<MetricsScreen> {
                     fontWeight: FontWeight.w800,
                     letterSpacing: -0.5),
               ),
+            ),
+            IconButton(
+              tooltip: 'Monthly Calendar History',
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => ActivityHistoryScreen(
+                    store: store,
+                    initialRange: HistoryRange.month,
+                  ),
+                ),
+              ),
+              icon: const Icon(Icons.calendar_month_rounded),
             ),
             FilledButton.icon(
               onPressed: () => _showLogMetricSheet(context),

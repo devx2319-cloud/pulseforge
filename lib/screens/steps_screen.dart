@@ -8,6 +8,7 @@ import '../services/fitness_store.dart';
 import '../services/step_sensor_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/fitness_charts.dart';
+import 'activity_history_screen.dart';
 
 class StepsScreen extends StatelessWidget {
   final FitnessStore store;
@@ -38,6 +39,18 @@ class StepsScreen extends StatelessWidget {
           appBar: AppBar(
             title: const Text('Live Step Sensor'),
             actions: [
+              IconButton(
+                tooltip: 'Week / Month History',
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => ActivityHistoryScreen(
+                      store: store,
+                      initialRange: HistoryRange.month,
+                    ),
+                  ),
+                ),
+                icon: const Icon(Icons.calendar_month_rounded),
+              ),
               Padding(
                 padding: const EdgeInsets.only(right: 14),
                 child: _SensorStatusPill(sensor: sensor),

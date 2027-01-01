@@ -28,6 +28,76 @@ class ActiveWorkoutDraft {
   });
 }
 
+class DayActivitySnapshot {
+  final String dateKey;
+  final int steps;
+  final double distanceKm;
+  final int stepCalories;
+  final int activeMinutes;
+  final int waterMl;
+  final double sleepHours;
+  final int sleepQuality;
+  final int habitsCompleted;
+  final int caloriesEaten;
+  final double proteinG;
+  final int cardioCalories;
+  final int cardioMinutes;
+  final int workoutsCount;
+  final double workoutVolumeKg;
+
+  const DayActivitySnapshot({
+    required this.dateKey,
+    required this.steps,
+    required this.distanceKm,
+    required this.stepCalories,
+    required this.activeMinutes,
+    required this.waterMl,
+    required this.sleepHours,
+    required this.sleepQuality,
+    required this.habitsCompleted,
+    required this.caloriesEaten,
+    required this.proteinG,
+    required this.cardioCalories,
+    required this.cardioMinutes,
+    required this.workoutsCount,
+    required this.workoutVolumeKg,
+  });
+}
+
+class PeriodActivitySummary {
+  final int daysCount;
+  final int totalSteps;
+  final int avgSteps;
+  final int bestDaySteps;
+  final String? bestDayKey;
+  final int goalDaysHit;
+  final int activeDays;
+  final double totalDistanceKm;
+  final int totalStepCalories;
+  final int totalCardioCalories;
+  final int totalWorkouts;
+  final double avgWaterL;
+  final double avgSleepHours;
+  final List<DayActivitySnapshot> days;
+
+  const PeriodActivitySummary({
+    required this.daysCount,
+    required this.totalSteps,
+    required this.avgSteps,
+    required this.bestDaySteps,
+    this.bestDayKey,
+    required this.goalDaysHit,
+    required this.activeDays,
+    required this.totalDistanceKm,
+    required this.totalStepCalories,
+    required this.totalCardioCalories,
+    required this.totalWorkouts,
+    required this.avgWaterL,
+    required this.avgSleepHours,
+    required this.days,
+  });
+}
+
 class FitnessStore extends ChangeNotifier {
   static const _storageKey = 'pulseforge_state_v1';
 
@@ -50,6 +120,11 @@ class FitnessStore extends ChangeNotifier {
   List<ActivityEventRecord> _activityEvents = [];
   Map<String, int> _tableCounts = {};
   DateTime _lastSensorPersist = DateTime.fromMillisecondsSinceEpoch(0);
+
+  // Automatic daily rollover (midnight reset preserving all history)
+  String _lastActiveDateKey = formatDateKey(DateTime.now());
+  Timer? _midnightTimer;
+  String? _rolloverNotice;
 
   // Cloud / auth state
   SyncState _syncState = SyncState.localOnly;
@@ -89,6 +164,19 @@ class FitnessStore extends ChangeNotifier {
   List<ActivityEventRecord> get activityEvents =>
       List.unmodifiable(_activityEvents);
   Map<String, int> get tableCounts => Map.unmodifiable(_tableCounts);
+  String get lastActiveDateKey => _lastActiveDateKey;
+  String? get rolloverNotice => _rolloverNotice;
+
+  Duration get timeUntilMidnight {
+    final now = DateTime.now();
+    final nextMidnight = DateTime(now.year, now.month, now.day + 1);
+    return nextMidnight.difference(now);
+  }
+
+  void dismissRolloverNotice() {
+    _rolloverNotice = null;
+    notifyListeners();
+  }
 
   SyncState get syncState => _syncState;
   String? get syncMessage => _syncMessage;
@@ -136,9 +224,17 @@ class FitnessStore extends ChangeNotifier {
     }
 
     await _syncStepTablesFromWellness();
+    await checkAndHandleDayRollover();
+
+    // Check every 30 seconds while app is open so midnight automatically archives & resets.
+    _midnightTimer?.cancel();
+    _midnightTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      checkAndHandleDayRollover();
+    });
 
     // Wire real-time step sensor callback into persistent database + habits.
     stepSensor.onStepsDetected = (deltaSteps, source) {
+      checkAndHandleDayRollover();
       final todayKey = formatDateKey(DateTime.now());
       final current = wellnessFor(todayKey);
       updateSteps(todayKey, current.steps + deltaSteps, source: source);
@@ -169,6 +265,7 @@ class FitnessStore extends ChangeNotifier {
 
   @override
   void dispose() {
+    _midnightTimer?.cancel();
     stepSensor.dispose();
     _authSub?.cancel();
     _workoutTicker?.cancel();
@@ -189,12 +286,15 @@ class FitnessStore extends ChangeNotifier {
         'bodyMetrics': _bodyMetrics.map((m) => m.toMap()).toList(),
         'personalRecords':
             _personalRecords.map((k, v) => MapEntry(k, v.toMap())),
+        'lastActiveDateKey': _lastActiveDateKey,
       };
 
   String exportJsonString() =>
       const JsonEncoder.withIndent('  ').convert(exportJsonMap());
 
   void _hydrateFromJson(Map<String, dynamic> data) {
+    _lastActiveDateKey = (data['lastActiveDateKey'] as String?) ??
+        formatDateKey(DateTime.now());
     if (data['profile'] is Map) {
       _profile = UserProfile.fromMap(
           Map<String, dynamic>.from(data['profile'] as Map));
@@ -303,6 +403,167 @@ class FitnessStore extends ChangeNotifier {
       final w = wellnessFor(formatDateKey(d));
       return (label: dayLetters[d.weekday - 1], value: w.steps.toDouble());
     });
+  }
+
+  /// Automatically archives the previous day and resets today's live counters
+  /// whenever the calendar date advances (midnight rollover).
+  Future<bool> checkAndHandleDayRollover({DateTime? nowOverride}) async {
+    final todayKey = formatDateKey(nowOverride ?? DateTime.now());
+    if (todayKey == _lastActiveDateKey) return false;
+
+    final prevKey = _lastActiveDateKey;
+    final prevWellness = wellnessFor(prevKey);
+    final weightKg = latestBodyMetric?.weightKg ?? 72.0;
+
+    // 1. Archive completed day permanently into normalized step history table.
+    final archiveRecord = DailyStepsRecord(
+      dateKey: prevKey,
+      steps: prevWellness.steps,
+      distanceKm: double.parse(
+        StepMetricsMath.distanceKm(prevWellness.steps, _profile.heightCm)
+            .toStringAsFixed(2),
+      ),
+      caloriesBurned:
+          StepMetricsMath.caloriesBurned(prevWellness.steps, weightKg),
+      activeMinutes: StepMetricsMath.activeMinutes(prevWellness.steps),
+      source: 'archived',
+      updatedAt: DateTime.now().toIso8601String(),
+    );
+    if (_localDb != null) {
+      await _localDb!.upsertDailySteps(archiveRecord);
+      _stepHistory = await _localDb!.fetchStepHistory(limit: 90);
+    }
+
+    await _recordActivityEvent(
+      prevKey,
+      'day_rollover',
+      'Day archived: ${prevWellness.steps} steps, ${(prevWellness.waterMl / 1000).toStringAsFixed(1)}L water',
+      prevWellness.steps.toDouble(),
+    );
+
+    // 2. Advance active date key and ensure fresh zeroed record for the new day.
+    _lastActiveDateKey = todayKey;
+    _wellnessByDate.putIfAbsent(
+      todayKey,
+      () => DailyWellness(dateKey: todayKey),
+    );
+    stepSensor.resetDailySession();
+
+    _rolloverNotice =
+        'New day started ($todayKey). Previous day ($prevKey · ${prevWellness.steps} steps) is saved in your Week/Month history.';
+    await _commit();
+    return true;
+  }
+
+  DayActivitySnapshot dayActivityFor(String dateKey) {
+    final w = wellnessFor(dateKey);
+    final weightKg = latestBodyMetric?.weightKg ?? 72.0;
+    final macros = macroTotalsForDate(dateKey);
+    final dayCardio = cardioForDate(dateKey);
+    final dayWorkouts = _workouts.where((wo) => wo.dateKey == dateKey).toList();
+
+    return DayActivitySnapshot(
+      dateKey: dateKey,
+      steps: w.steps,
+      distanceKm:
+          StepMetricsMath.distanceKm(w.steps, _profile.heightCm),
+      stepCalories: StepMetricsMath.caloriesBurned(w.steps, weightKg),
+      activeMinutes: StepMetricsMath.activeMinutes(w.steps),
+      waterMl: w.waterMl,
+      sleepHours: w.sleepHours,
+      sleepQuality: w.sleepQuality,
+      habitsCompleted: w.completedHabitsCount,
+      caloriesEaten: (macros['calories'] ?? 0).round(),
+      proteinG: macros['protein'] ?? 0,
+      cardioCalories:
+          dayCardio.fold(0, (acc, c) => acc + c.caloriesBurned),
+      cardioMinutes: dayCardio.fold(0, (acc, c) => acc + c.durationMin),
+      workoutsCount: dayWorkouts.length,
+      workoutVolumeKg:
+          dayWorkouts.fold(0, (acc, wo) => acc + wo.totalVolumeKg),
+    );
+  }
+
+  PeriodActivitySummary _summarizeDays(List<DayActivitySnapshot> days) {
+    final count = days.isEmpty ? 1 : days.length;
+    var totalSteps = 0;
+    var bestSteps = 0;
+    String? bestKey;
+    var goalDays = 0;
+    var activeDays = 0;
+    var totalDist = 0.0;
+    var totalStepCal = 0;
+    var totalCardioCal = 0;
+    var totalWorkouts = 0;
+    var totalWaterMl = 0;
+    var sleepSum = 0.0;
+    var sleepDays = 0;
+
+    for (final d in days) {
+      totalSteps += d.steps;
+      totalDist += d.distanceKm;
+      totalStepCal += d.stepCalories;
+      totalCardioCal += d.cardioCalories;
+      totalWorkouts += d.workoutsCount;
+      totalWaterMl += d.waterMl;
+      if (d.steps > bestSteps) {
+        bestSteps = d.steps;
+        bestKey = d.dateKey;
+      }
+      if (d.steps >= _profile.stepsGoal) goalDays++;
+      if (d.steps > 0 || d.workoutsCount > 0 || d.cardioMinutes > 0) {
+        activeDays++;
+      }
+      if (d.sleepHours > 0) {
+        sleepSum += d.sleepHours;
+        sleepDays++;
+      }
+    }
+
+    return PeriodActivitySummary(
+      daysCount: days.length,
+      totalSteps: totalSteps,
+      avgSteps: (totalSteps / count).round(),
+      bestDaySteps: bestSteps,
+      bestDayKey: bestKey,
+      goalDaysHit: goalDays,
+      activeDays: activeDays,
+      totalDistanceKm: totalDist,
+      totalStepCalories: totalStepCal,
+      totalCardioCalories: totalCardioCal,
+      totalWorkouts: totalWorkouts,
+      avgWaterL: (totalWaterMl / count) / 1000.0,
+      avgSleepHours: sleepDays > 0 ? sleepSum / sleepDays : 0.0,
+      days: days,
+    );
+  }
+
+  PeriodActivitySummary weeklySummary({DateTime? endingOn}) {
+    final end = endingOn ?? DateTime.now();
+    final days = List.generate(7, (idx) {
+      final d = end.subtract(Duration(days: 6 - idx));
+      return dayActivityFor(formatDateKey(d));
+    });
+    return _summarizeDays(days);
+  }
+
+  PeriodActivitySummary monthlySummary(int year, int month) {
+    final totalDays = DateTime(year, month + 1, 0).day;
+    final days = List.generate(totalDays, (idx) {
+      final d = DateTime(year, month, idx + 1);
+      return dayActivityFor(formatDateKey(d));
+    });
+    return _summarizeDays(days);
+  }
+
+  List<({String label, double value})> monthlyStepTrend(int year, int month) {
+    final summary = monthlySummary(year, month);
+    return summary.days
+        .map((d) => (
+              label: d.dateKey.substring(8),
+              value: d.steps.toDouble(),
+            ))
+        .toList();
   }
 
   Future<void> _commit() async {
@@ -1706,5 +1967,33 @@ class FitnessStore extends ChangeNotifier {
         },
       ),
     };
+
+    // Fill out full 30-day history for Month calendar heatmap & trend views.
+    const patternSteps = [
+      9200, 10850, 6400, 11400, 8100, 12300, 7250, 9800,
+      10400, 5600, 10950, 8700, 11800, 7900, 10200, 6800,
+      9500, 12600, 8450, 10150, 7300, 11050, 6100,
+    ];
+    for (var i = 7; i < 30; i++) {
+      final st = patternSteps[(i - 7) % patternSteps.length];
+      final water = 2000 + ((i * 250) % 1500);
+      final sleep = 6.5 + ((i * 3) % 18) / 10.0;
+      _wellnessByDate[dk(i)] = DailyWellness(
+        dateKey: dk(i),
+        waterMl: water,
+        steps: st,
+        sleepHours: double.parse(sleep.toStringAsFixed(1)),
+        sleepQuality: sleep >= 7.5 ? 5 : (sleep >= 7.0 ? 4 : 3),
+        habitsCompleted: {
+          'workout': i % 2 == 0,
+          'protein': i % 3 != 0,
+          'water': water >= 2750,
+          'steps': st >= 10000,
+          'sleep': sleep >= 7.0,
+          'mobility': i % 2 == 1,
+        },
+      );
+    }
+    _lastActiveDateKey = dk(0);
   }
 }

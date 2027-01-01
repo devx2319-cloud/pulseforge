@@ -108,6 +108,13 @@ class StepSensorService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Resets the in-session counter when the calendar day rolls over at midnight.
+  void resetDailySession() {
+    _sessionSteps = 0;
+    _cadenceSpm = 0;
+    notifyListeners();
+  }
+
   /// Clearly-labeled simulated pulse for testing on desktops without sensors.
   void simulateStepBurst(int count) {
     _sessionSteps += count;
